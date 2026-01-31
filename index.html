@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title> المسجد </title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <style>
+        :root { --primary: #004d40; --accent: #ff8f00; --bg: #f1f8e9; }
+        body { font-family: 'Segoe UI', sans-serif; background: var(--bg); margin: 0; padding: 10px; }
+        .app-container { max-width: 450px; margin: auto; background: white; border-radius: 20px; box-shadow: 0 10px 30px rgba(0,0,0,0.1); overflow: hidden; }
+        .loc-header { background: var(--primary); color: white; padding: 20px; text-align: center; }
+        #map { height: 180px; width: 100%; }
+        .prayer-item { display: flex; justify-content: space-between; padding: 15px 20px; border-bottom: 1px solid #eee; }
+        .p-name { font-weight: 600; color: #444; }
+        .p-time { font-weight: bold; color: var(--primary); }
+        .active-prayer { background: #e0f2f1; border-right: 5px solid var(--accent); }
+        .audio-controls { padding: 15px; background: #fafafa; border-bottom: 1px solid #eee; display: flex; justify-content: space-between; align-items: center; }
+        button { background: var(--primary); color: white; border: none; padding: 12px; border-radius: 10px; cursor: pointer; width: 100%; font-family: inherit; }
+        .switch { font-size: 14px; display: flex; align-items: center; gap: 10px; }
+    </style>
+    <link rel="manifest" href="manifest.json">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <meta name="apple-mobile-web-app-title" content="توقيتي">
+</head>
+<body>
+
+<div class="app-container">
+    <div class="loc-header">
+        <h2 id="town-name" style="margin:0">تحديد الموقع...</h2>
+        <div id="full-address" style="font-size: 11px; margin-top: 5px; opacity: 0.8;">يرجى تفعيل الموقع</div>
+    </div>
+
+    <div id="map"></div>
+
+    <div class="audio-controls">
+        <div class="switch">
+            <span>تفعيل صوت الأذان:</span>
+            <input type="checkbox" id="audioToggle" checked>
+        </div>
+        <span id="next-prayer-timer" style="font-size: 12px; color: var(--accent); font-weight: bold;"></span>
+    </div>
+
+    <div class="prayer-list" id="prayerList">
+        </div>
+
+    <div style="padding: 15px;">
+        <button onclick="initLocation()">تحديث الموقع والقرية</button>
+    </div>
+</div>
+
+<audio id="adhanPlayer" src="اذان2.mpeg"></audio>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+let map, marker, prayersData = {};
+
+function modifyTime(timeStr, mins) {
+    let [time, modifier] = timeStr.split(' ');
+    let [hours, minutes] = time.split(':').map(Number);
+    if (modifier === 'PM' && hours !== 12) hours += 12;
+    if (modifier === 'AM' && hours === 12) hours = 0;
+    let date = new Date();
+    date.setHours(hours, minutes + mins, 0);
+    return date;
+}
+
+function formatTime(date) {
+    return date.toLocaleTimeString('ar-YE', { hour: '2-digit', minute: '2-digit', hour12: true });
+}
+
+async function initLocation() {
+    navigator.geolocation.getCurrentPosition(async (pos) => {
+        const { latitude, longitude } = pos.coords;
+
+        if (!map) {
+            map = L.map('map').setView([latitude, longitude], 15);
+            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+            marker = L.marker([latitude, longitude]).addTo(map);
+        }
+
+        // جلب اسم المنطقة
+        const geoRes = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${latitude}&lon=${longitude}&accept-language=ar`);
+        const addr = (await geoRes.json()).address;
+        document.getElementById('town-name').innerText = addr.village || addr.hamlet || addr.suburb || "موقعك الحالي";
+        document.getElementById('full-address').innerText = `مديرية ${addr.city || addr.town || ''} - ${addr.state || ''}`;
+
+        // جلب المواقيت
+        const prayRes = await fetch(`https://api.aladhan.com/v1/timings?latitude=${latitude}&longitude=${longitude}&method=3`);
+        const t = (await prayRes.json()).data.timings;
+
+        // تطبيق شروطك الصارمة
+        prayersData = {
+            "الفجر": modifyTime(t.Fajr, 0),
+            "الشروق": modifyTime(t.Sunrise, 14),
+            "الظهر": modifyTime(t.Dhuhr, 10),
+            "العصر": modifyTime(t.Dhuhr, 190), // الظهر الأصلي + 10 + 180
+            "المغرب": modifyTime(t.Maghrib, 10),
+            "العشاء": modifyTime(t.Isha, 0)
+        };
+
+        renderPrayers();
+    });
+}
+
+function renderPrayers() {
+    let html = "";
+    const now = new Date();
+    for (let name in prayersData) {
+        let pTime = prayersData[name];
+        let isActive = now.getHours() === pTime.getHours() && now.getMinutes() === pTime.getMinutes();
+        html += `<div class="prayer-item ${name === 'العصر' ? 'active-prayer' : ''}">
+                    <span class="p-name">${name}</span>
+                    <span class="p-time">${formatTime(pTime)}</span>
+                 </div>`;
+    }
+    document.getElementById('prayerList').innerHTML = html;
+}
+
+// فحص وقت الأذان كل دقيقة
+setInterval(() => {
+    if (!document.getElementById('audioToggle').checked) return;
+    
+    const now = new Date();
+    const currentClock = now.getHours() + ":" + now.getMinutes();
+
+    for (let name in prayersData) {
+        if (name === "الشروق") continue; // لا أذان للشروق
+        
+        let pTime = prayersData[name];
+        let pClock = pTime.getHours() + ":" + pTime.getMinutes();
+
+        if (currentClock === pClock && now.getSeconds() < 2) {
+            document.getElementById('adhanPlayer').play();
+            alert("حان الآن موعد أذان " + name);
+        }
+    }
+}, 1000);
+
+initLocation();
+</script>
+</body>
+</html>
